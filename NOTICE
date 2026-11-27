@@ -1,0 +1,18 @@
+ULP RISC-V / LP core firmware build system
+Copyright 2026 the project contributors
+
+This product includes software developed as part of ESP-IDF
+(https://github.com/espressif/esp-idf), Copyright 2015-2026
+Espressif Systems (Shanghai) CO LTD, licensed under the Apache License,
+Version 2.0.
+
+In particular, the directories sdk/v5.5.6/ and sdk/v6.1.1/ are trimmed
+copies of ESP-IDF components (soc, hal, esp_hal_*, esp_driver_*, esp_rom,
+esp_common, esp_hw_support, esp_system, heap, log, riscv, esp_adc, ulp).
+They keep their original license headers and are redistributed under the
+same Apache License, Version 2.0.
+
+The firmware is built with the Espressif riscv32-esp-elf toolchain, which is
+not part of this repository; it is downloaded by tools/setup_deps.ps1 from
+Espressif's release page and carries its own licenses (GNU GPLv3 with the GCC
+runtime library exception, plus the binutils and newlib licenses).

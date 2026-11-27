@@ -1,0 +1,19 @@
+# ULP configuration defaults for a standalone build.
+#
+# When the ULP image is built as part of, or alongside, an ESP-IDF application,
+# prefer inheriting that project's configuration instead of editing this file:
+#
+#     build.bat -Sdkconfig D:\path\to\main_project\sdkconfig
+#
+# Values here are overridden by an inherited sdkconfig (see README section 4).
+
+# Enable ULP (the ULP flavour - RISCV / LP_CORE - is derived from -Chip)
+CONFIG_ULP_COPROC_ENABLED=y
+CONFIG_ULP_COPROC_RESERVE_MEM=4096
+CONFIG_ULP_RISCV_UART_BAUDRATE=115200
+
+# Set log level to Warning to produce clean output
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+CONFIG_BOOTLOADER_LOG_LEVEL=2
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_DEFAULT_LEVEL=2

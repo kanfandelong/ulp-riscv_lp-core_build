@@ -1,0 +1,12 @@
+# Vendored ESP-IDF sources under sdk/ are stored byte-for-byte, so no global
+# line-ending normalisation is applied.  Only the Windows entry points are
+# forced to CRLF so cmd.exe and PowerShell always get usable scripts.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# explicitly binary
+*.png binary
+*.jpg binary
+*.zip binary
+*.pdf binary

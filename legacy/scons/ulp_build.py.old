@@ -1,0 +1,499 @@
+import os
+import sys
+import json
+from SCons.Action import Action
+
+# ========== 用户配置 ==========
+TARGET_CHIP = ARGUMENTS.get('CHIP', 'esp32s3')
+SDK_VERSION = ARGUMENTS.get('SDK_VERSION', 'v5.5.4')   # 例如 v5.5.4 或 v6.0.2
+print(f"Building for target chip: {TARGET_CHIP}, SDK version: {SDK_VERSION}")
+
+# 硬件版本（仅 ESP32-P4 需要）
+HW_VERSION = None
+if TARGET_CHIP == 'esp32p4':
+    HW_VERSION = ARGUMENTS.get('HW_VERSION', '3')   # 默认使用 ver3
+    print(f"ESP32-P4 hardware version: {HW_VERSION}")
+
+# ---------- 根据 HW_VERSION 定义宏 ----------
+if TARGET_CHIP == 'esp32p4':
+    if HW_VERSION == '1':
+        version_def = "-DCONFIG_ESP32P4_SELECTS_REV_LESS_V3=1 -DCONFIG_ESP_REV_MIN_FULL=100"
+    else:  # HW_VERSION == '3'
+        version_def = "-DCONFIG_ESP32P4_SELECTS_REV_LESS_V3=0 -DCONFIG_ESP_REV_MIN_FULL=300"
+else:
+    version_def = ""
+
+PROJECT_ROOT = os.getcwd()
+
+# 工具链版本映射
+TOOLCHAIN_MAP = {
+    'v5.5.4': 'esp-14.2.0_20260121',
+    'v6.0.2': 'esp-15.2.0_20251204',
+    # 可继续添加其他版本
+}
+TOOLCHAIN_SUBDIR = TOOLCHAIN_MAP.get(SDK_VERSION)
+if not TOOLCHAIN_SUBDIR:
+    print(f"错误: 未找到 SDK 版本 {SDK_VERSION} 对应的工具链映射")
+    sys.exit(1)
+
+# SDK 根目录
+SDK_ROOT = os.path.join(PROJECT_ROOT, "sdk", SDK_VERSION)
+if not os.path.exists(SDK_ROOT):
+    print(f"ERROR: SDK 路径不存在: {SDK_ROOT}")
+    sys.exit(1)
+
+# 工具链路径（使用 Junction 子目录）
+TOOLCHAIN_BASE = os.path.join(PROJECT_ROOT, "riscv32-esp-elf")
+TOOLCHAIN_PATH = os.path.join(TOOLCHAIN_BASE, TOOLCHAIN_SUBDIR, "riscv32-esp-elf", "bin")
+if not os.path.exists(TOOLCHAIN_PATH):
+    print(f"ERROR: 工具链路径不存在: {TOOLCHAIN_PATH}")
+    sys.exit(1)
+
+# ========== 检查工具链 ==========
+gcc_exe = os.path.join(TOOLCHAIN_PATH, "riscv32-esp-elf-gcc")
+if sys.platform == 'win32':
+    gcc_exe += '.exe'
+if not os.path.exists(gcc_exe):
+    print(f"ERROR: 在 {TOOLCHAIN_PATH} 中找不到 riscv32-esp-elf-gcc")
+    sys.exit(1)
+
+# ========== 本地 SDK 和 IDF 路径 ==========
+
+IDF_PATH = r"D:\Espressif\v5.5.4\esp-idf"
+if not os.path.exists(IDF_PATH):
+    print(f"警告: IDF 路径不存在，将仅使用本地 SDK")
+
+# ========== 辅助函数：在多个目录中查找文件 ==========
+def find_file_in_paths(filename, search_dirs):
+    for d in search_dirs:
+        full = os.path.join(d, filename)
+        if os.path.exists(full):
+            return full
+    return None
+
+# ========== 判断 ULP 类型 ==========
+def get_ulp_type(chip):
+    riscv_chips = ['esp32s2', 'esp32s3']
+    lp_core_chips = ['esp32c6', 'esp32h2', 'esp32p4', 'esp32c5', 'esp32c61']
+    if chip in riscv_chips:
+        return 'riscv'
+    elif chip in lp_core_chips:
+        return 'lp_core'
+    else:
+        print(f"警告: 芯片 {chip} 的 ULP 类型未知，默认使用 riscv")
+        return 'riscv'
+
+ULP_TYPE = get_ulp_type(TARGET_CHIP)
+print(f"ULP 类型: {ULP_TYPE}")
+
+# ========== SDK 子路径 ==========
+ULP_BASE = os.path.join(SDK_ROOT, "ulp")
+ULP_COMMON_INC = os.path.join(ULP_BASE, "ulp_common", "include")
+ULP_LD_DIR = os.path.join(ULP_BASE, "ld")
+ULP_USER_LD_DIR = os.path.join(SDK_ROOT, "ld")
+
+SOC_BASE = os.path.join(SDK_ROOT, "soc")
+SOC_INC_BASE = os.path.join(SOC_BASE, "include")
+SOC_TARGET_INC = os.path.join(SOC_BASE, TARGET_CHIP, "include")
+if TARGET_CHIP == 'esp32p4':
+    SOC_REG_INC = os.path.join(SOC_BASE, TARGET_CHIP, "register", f"hw_ver{HW_VERSION}")
+else:
+    SOC_REG_INC = os.path.join(SOC_BASE, TARGET_CHIP, "register")
+
+HAL_BASE = os.path.join(SDK_ROOT, "hal")
+HAL_INC = os.path.join(HAL_BASE, "include")
+HAL_TARGET_INC = os.path.join(HAL_BASE, TARGET_CHIP, "include")
+HAL_PLATFORM_INC = os.path.join(HAL_BASE, "platform_port", "include")
+
+ESP_ROM_INC = os.path.join(SDK_ROOT, "esp_rom", "include")
+ESP_ROM_TARGET_INC = os.path.join(SDK_ROOT, "esp_rom", TARGET_CHIP)
+ESP_ROM_TARGET_2_INC = os.path.join(SDK_ROOT, "esp_rom", TARGET_CHIP, "include")
+ESP_ROM_TARGET_3_INC = os.path.join(SDK_ROOT, "esp_rom", TARGET_CHIP, "include", TARGET_CHIP)
+
+ESP_SYSTEM_LD_INC = os.path.join(SDK_ROOT, "esp_system", "ld")
+
+ESP_DERVER_UART_INC = os.path.join(SDK_ROOT, "esp_driver_uart", "include")
+
+RISCV_INC = os.path.join(SDK_ROOT, "riscv", "include")
+ESP_COMMON_INC = os.path.join(SDK_ROOT, "esp_common", "include")
+ESP_HW_SUPPORT_INC = os.path.join(SDK_ROOT, "esp_hw_support", "include")
+ESP_HW_SUPPORT_TARGET_INC = os.path.join(SDK_ROOT, "esp_hw_support", "port", TARGET_CHIP, "include")
+
+ESP_ADC_INC = os.path.join(SDK_ROOT, "esp_adc", "include")
+ESP_ADC_TARGET_INC = os.path.join(SDK_ROOT, "esp_adc", TARGET_CHIP, "include")
+
+# ========== 构建目录 ==========
+BUILD_DIR = os.path.join(PROJECT_ROOT, "build")
+OBJ_DIR = os.path.join(BUILD_DIR, "obj")
+SDK_OBJ_DIR = os.path.join(BUILD_DIR, "sdk", "ulp_riscv" if ULP_TYPE == 'riscv' else "lp_core")
+
+for d in [BUILD_DIR, OBJ_DIR, SDK_OBJ_DIR]:
+    if not os.path.exists(d):
+        os.makedirs(d)
+
+# ========== 构建环境 ==========
+env = Environment(ENV=os.environ, tools=['gcc', 'gnulink', 'ar'])
+
+def find_tool(name):
+    exe = os.path.join(TOOLCHAIN_PATH, name)
+    if sys.platform == 'win32':
+        exe += '.exe'
+    if os.path.exists(exe):
+        return exe
+    return name
+
+env.Replace(
+    CC=find_tool("riscv32-esp-elf-gcc"),
+    AS=find_tool("riscv32-esp-elf-gcc"),
+    OBJCOPY=find_tool("riscv32-esp-elf-objcopy"),
+    READELF=find_tool("riscv32-esp-elf-readelf"),
+    PYTHON="python"
+)
+
+env['CCCOM'] = '$CC -c -o $TARGET $CFLAGS $CCFLAGS $_CPPDEFFLAGS $_CPPINCFLAGS $SOURCES'
+env['SHCCCOM'] = '$SHCC -c -o $TARGET $SHCFLAGS $SHCCFLAGS $_CPPDEFFLAGS $_CPPINCFLAGS $SOURCES'
+env['LINKCOM'] = '$LINK -o $TARGET $LINKFLAGS $SOURCES $_LIBDIRFLAGS $_LIBFLAGS'
+
+env['CCCOMSTR'] = "Compiling $TARGET"
+env['ASCOMSTR'] = "Assembling $TARGET"
+env['LINKCOMSTR'] = "Linking $TARGET"
+env['OBJCOPYCOMSTR'] = "Generating binary $TARGET"
+
+# ========== 项目配置 ==========
+ULP_APP_NAME = "ulp_main"
+
+# ========== 编译标志 ==========
+if ULP_TYPE == 'riscv':
+    MARCH = 'rv32imc_zicsr_zifencei'
+else:
+    MARCH = 'rv32imac_zicsr_zifencei'
+common_flags = f"-march={MARCH} -mdiv -Os -fdata-sections -ffunction-sections -nostdlib -std=gnu11"
+if version_def:
+    common_flags += f" {version_def}"
+link_flags = f"-march={MARCH} -nostartfiles -Wl,--gc-sections -Wl,--no-warn-rwx-segments -Wl,--undefined=reset_vector -Wl,-e,reset_vector"
+
+# ========== 生成 sdkconfig.h ==========
+target_upper = TARGET_CHIP.upper()
+sdkconfig_content = f"""
+#define CONFIG_ULP_COPROC_ENABLED 1
+#define CONFIG_ULP_COPROC_TYPE_LP_CORE 1
+#define CONFIG_ULP_COPROC_RESERVE_MEM 8128
+#define CONFIG_ULP_SHARED_MEM 0x10
+#define CONFIG_ULP_NORESET_UNDER_DEBUG 1
+
+#define CONFIG_ULP_RISCV_UART_BAUDRATE 115200
+#define CONFIG_ULP_RISCV_I2C_RW_TIMEOUT 500
+
+#define CONFIG_SOC_LP_TIMER_SUPPORTED 1
+#define CONFIG_SOC_LP_AON_SUPPORTED 1
+#define CONFIG_SOC_LP_PERIPHERALS_SUPPORTED 1
+#define CONFIG_SOC_LP_I2C_SUPPORTED 1
+#define CONFIG_SOC_ULP_LP_UART_SUPPORTED 1
+
+#define CONFIG_IDF_TARGET_{target_upper} 1
+#define CONFIG_IDF_TARGET "{target_upper}"
+"""
+with open(os.path.join(PROJECT_ROOT, "sdkconfig.h"), "w") as f:
+    f.write(sdkconfig_content)
+
+# ========== 包含路径（全部转为绝对路径） ==========
+def abspath(p):
+    return os.path.abspath(p) if p else None
+
+include_paths = [
+    abspath(ESP_HW_SUPPORT_INC),
+    abspath(ESP_HW_SUPPORT_TARGET_INC),
+    abspath(ULP_COMMON_INC),
+    abspath(RISCV_INC),
+    abspath(SOC_INC_BASE),
+    abspath(SOC_TARGET_INC),
+    abspath(SOC_REG_INC),
+    abspath(HAL_INC),
+    abspath(HAL_TARGET_INC),
+    abspath(HAL_PLATFORM_INC),
+    abspath(ESP_COMMON_INC),
+    abspath(ESP_ROM_INC),
+    abspath(ESP_ROM_TARGET_INC),
+    abspath(ESP_ROM_TARGET_2_INC),
+    abspath(ESP_ROM_TARGET_3_INC),
+    abspath(PROJECT_ROOT),
+    abspath(ESP_DERVER_UART_INC),
+    abspath(ESP_ADC_INC),
+    abspath(ESP_ADC_TARGET_INC),
+]
+
+if os.path.exists(INCLUDE_DIR := os.path.join(PROJECT_ROOT, "include")):
+    include_paths.append(abspath(INCLUDE_DIR))
+
+if ULP_TYPE == 'riscv':
+    ULP_RISCV_BASE = os.path.join(ULP_BASE, "ulp_riscv")
+    ULP_RISCV_INC = os.path.join(ULP_RISCV_BASE, "include")
+    ULP_RISCV_SHARED_INC = os.path.join(ULP_RISCV_BASE, "shared", "include")
+    ULP_RISCV_CORE = os.path.join(ULP_RISCV_BASE, "ulp_core")
+    include_paths += [
+        abspath(ULP_RISCV_INC),
+        abspath(os.path.join(ULP_RISCV_CORE, "include")),
+        abspath(ULP_RISCV_SHARED_INC),
+    ]
+else:
+    LP_CORE_BASE = os.path.join(ULP_BASE, "lp_core")
+    LP_CORE_CORE = os.path.join(LP_CORE_BASE, "lp_core")
+    LP_CORE_SHARED = os.path.join(LP_CORE_BASE, "shared")
+    LP_CORE_INC = os.path.join(LP_CORE_CORE, "include")
+    LP_CORE_SHARED_INC = os.path.join(LP_CORE_SHARED, "include")
+    include_paths += [
+        abspath(LP_CORE_INC),
+        abspath(LP_CORE_SHARED_INC),
+    ]
+
+include_paths = [p for p in include_paths if p and os.path.exists(p)]
+include_flags = ' '.join([f'-I{p}' for p in include_paths])
+
+# ========== 用户源码 ==========
+def collect_sources(src_dir, extensions=('.c', '.S', '.s')):
+    """递归收集指定目录下所有指定扩展名的源文件"""
+    sources = []
+    for root, _, files in os.walk(src_dir):
+        for f in files:
+            if f.endswith(extensions):
+                sources.append(os.path.join(root, f))
+    return sources
+
+SRC_DIR = os.path.join(PROJECT_ROOT, "src")   # 已在前面定义，可复用
+user_sources = collect_sources(SRC_DIR)
+if not user_sources:
+    print("警告: src 目录下没有找到任何 .c/.S/.s 源文件")
+
+# ========== SDK 核心源文件（根据类型） ==========
+if ULP_TYPE == 'riscv':
+    ULP_RISCV_CORE = os.path.join(ULP_BASE, "ulp_riscv", "ulp_core")
+    sdk_core_sources = [
+        os.path.join(ULP_RISCV_CORE, "start.S"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_vectors.S"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_adc.c"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_lock.c"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_uart.c"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_print.c"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_i2c.c"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_utils.c"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_touch.c"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_gpio.c"),
+        os.path.join(ULP_RISCV_CORE, "ulp_riscv_interrupt.c"),
+    ]
+else:
+    LP_CORE_BASE = os.path.join(ULP_BASE, "lp_core")
+    LP_CORE_CORE = os.path.join(LP_CORE_BASE, "lp_core")
+    LP_CORE_SHARED = os.path.join(LP_CORE_BASE, "shared")
+    sdk_core_sources = [
+        os.path.join(LP_CORE_CORE, "start.S"),
+        os.path.join(LP_CORE_CORE, "vector.S"),
+        os.path.join(LP_CORE_CORE, "port", TARGET_CHIP, "vector_table.S"),
+        os.path.join(LP_CORE_SHARED, "ulp_lp_core_memory_shared.c"),
+        os.path.join(LP_CORE_SHARED, "ulp_lp_core_lp_uart_shared.c"),
+        os.path.join(LP_CORE_SHARED, "ulp_lp_core_lp_timer_shared.c"),
+        os.path.join(LP_CORE_SHARED, "ulp_lp_core_lp_adc_shared.c"),
+        os.path.join(LP_CORE_SHARED, "ulp_lp_core_critical_section_shared.c"),
+        os.path.join(LP_CORE_CORE, "lp_core_startup.c"),
+        os.path.join(LP_CORE_CORE, "lp_core_utils.c"),
+        os.path.join(LP_CORE_CORE, "lp_core_uart.c"),
+        os.path.join(LP_CORE_CORE, "lp_core_print.c"),
+        os.path.join(LP_CORE_CORE, "lp_core_panic.c"),
+        os.path.join(LP_CORE_CORE, "lp_core_interrupt.c"),
+        os.path.join(LP_CORE_CORE, "lp_core_i2c.c"),
+        os.path.join(LP_CORE_CORE, "lp_core_spi.c"),
+        os.path.join(LP_CORE_CORE, "lp_core_ubsan.c"),
+        os.path.join(HAL_BASE, "uart_hal_iram.c"),
+        os.path.join(HAL_BASE, "uart_hal.c"),
+    ]
+    if TARGET_CHIP in ['esp32s3']:
+        sdk_core_sources.append(os.path.join(LP_CORE_CORE, "lp_core_touch.c"))
+
+# 过滤存在性
+existing_sdk = []
+for s in sdk_core_sources:
+    if os.path.exists(s):
+        existing_sdk.append(s)
+    else:
+        print(f"警告: SDK 源文件不存在，跳过: {s}")
+sdk_core_sources = existing_sdk
+
+all_sources = user_sources + sdk_core_sources
+
+compile_entries = []
+
+def record_compilation(target, source, command, cwd=None):
+    """
+    记录一条编译命令到 compile_entries 列表。
+    target 和 source 应为字符串路径。
+    """
+    entry = {
+        "directory": cwd or PROJECT_ROOT,
+        "command": command,
+        "file": str(source),
+        "output": str(target)
+    }
+    compile_entries.append(entry)
+
+# ========== 编译所有源文件 ==========
+objects = []
+for src in all_sources:
+    if not os.path.exists(src):
+        print(f"跳过不存在的源文件: {src}")
+        continue
+    # 判断是否属于用户 src
+    if os.path.commonpath([src, SRC_DIR]) == SRC_DIR:
+        # 用户源：保留相对路径
+        rel_path = os.path.relpath(src, PROJECT_ROOT)   # 例如 "src/sub/foo.c"
+        obj_rel = os.path.splitext(rel_path)[0] + '.obj'  # "src/sub/foo.obj"
+        obj_path = os.path.join(OBJ_DIR, obj_rel)
+    else:
+        # SDK 源：仍用 basename（无重名风险）
+        base = os.path.basename(src)
+        if src.endswith('.c'):
+            obj_name = base.replace('.c', '.obj')
+        elif src.endswith('.S'):
+            obj_name = base.replace('.S', '.obj')
+        else:
+            obj_name = base + '.obj'
+        obj_path = os.path.join(SDK_OBJ_DIR, obj_name)
+
+    # 确保目标目录存在
+    os.makedirs(os.path.dirname(obj_path), exist_ok=True)
+
+    obj_path_str = str(obj_path)
+    src_str = str(src)
+
+    if src.endswith('.S'):
+        cmd = f"{env['CC']} -x assembler-with-cpp -c -o {obj_path_str} {common_flags} {include_flags} -DIS_ULP_COCPU -DULP_RISCV_REGISTER_OPS {src_str}"
+    else:
+        cmd = f"{env['CC']} -c -o {obj_path_str} {common_flags} {include_flags} -DIS_ULP_COCPU -DULP_RISCV_REGISTER_OPS {src_str}"
+
+    # 记录
+    record_compilation(obj_path_str, src_str, cmd)
+
+    # 创建构建节点
+    obj = env.Command(target=obj_path, source=src, action=Action(cmd, f"Compiling {obj_path_str}"))
+    objects.append(obj)
+
+# ========== 链接脚本模板查找 ==========
+user_ld_template = os.path.join(PROJECT_ROOT, "sdk", "ld", "ulp_riscv.ld" if ULP_TYPE == 'riscv' else "lp_core_riscv.ld")
+sdk_ld_template = os.path.join(ULP_LD_DIR, "ulp_riscv.ld" if ULP_TYPE == 'riscv' else "lp_core_riscv.ld")
+idf_ld_template = os.path.join(IDF_PATH, "components", "ulp", "ld", 
+                               "ulp_riscv.ld" if ULP_TYPE == 'riscv' else "lp_core_riscv.ld")
+
+ld_template = None
+for f in [user_ld_template, sdk_ld_template, idf_ld_template]:
+    if os.path.exists(f):
+        ld_template = f
+        break
+if not ld_template:
+    print(f"错误: 找不到任何链接脚本模板")
+    sys.exit(1)
+print(f"Generating {ld_template} linker script...")
+
+preprocessor_defs = "-D__ASSEMBLER__ -E -P -xc"
+if version_def:
+    preprocessor_defs += f" {version_def}"
+
+preprocessed_ld = env.Command(
+    target=os.path.join(BUILD_DIR, os.path.basename(ld_template)),
+    source=ld_template,
+    action=f"{env['CC']} {preprocessor_defs} -I{PROJECT_ROOT} -I{SOC_TARGET_INC} -I{ESP_COMMON_INC} -I{SOC_REG_INC} -I{ESP_SYSTEM_LD_INC} {ld_template} -o $TARGET"
+)
+
+# ========== 外设链接脚本（可选） ==========
+periph_ld = None
+periph_name = f"{TARGET_CHIP}.peripherals.ld"
+search_dirs = [
+    os.path.join(ULP_USER_LD_DIR),
+    os.path.join(ULP_LD_DIR),
+    os.path.join(SDK_ROOT, "soc", TARGET_CHIP, "ld")
+]
+periph_ld = find_file_in_paths(periph_name, search_dirs)
+if periph_ld:
+    print(f"Adding linker script: {periph_ld}")
+else:
+    print(f"警告: 找不到外设链接脚本 {periph_name}，将跳过（可能已包含在默认链接脚本中）")
+
+# ---------- 额外链接脚本（LP Core 专用） ----------
+extra_lds = []
+if ULP_TYPE == 'lp_core':
+    if TARGET_CHIP == 'esp32p4':
+        rom_name_base = f"{TARGET_CHIP}lp.rom"
+    else:
+        rom_name_base = f"{TARGET_CHIP}.rom"
+    rom_files = [f"{rom_name_base}.ld", f"{rom_name_base}.newlib.ld", 
+                 f"{rom_name_base}.version.ld", f"{rom_name_base}.api.ld"]
+    search_dirs = [
+        os.path.join(SDK_ROOT, "esp_rom", TARGET_CHIP, "ld"),
+        os.path.join(IDF_PATH, "components", "esp_rom", TARGET_CHIP, "ld")
+    ]
+    for fname in rom_files:
+        found = find_file_in_paths(fname, search_dirs)
+        if found:
+            extra_lds.append(found)
+            print(f"Adding linker script: {found}")
+        else:
+            print(f"警告: ROM 链接脚本 {fname} 未找到，跳过")
+
+# ========== 链接生成 .elf ==========
+ld_scripts = [preprocessed_ld[0]]
+if periph_ld:
+    ld_scripts.append(periph_ld)
+ld_scripts.extend(extra_lds)
+ld_scripts = [s for s in ld_scripts if os.path.exists(s)]
+ld_args = ' '.join([f'-T {s}' for s in ld_scripts])
+
+ulp_elf = env.Command(
+    target=os.path.join(BUILD_DIR, f"{ULP_APP_NAME}.elf"),
+    source=objects,
+    action=Action(
+        f"{env['CC']} {link_flags} {ld_args} $SOURCES -Wl,-Map={os.path.join(BUILD_DIR, ULP_APP_NAME)}.map -o $TARGET",
+        "Linking $TARGET"
+    )
+)
+
+env.Depends(ulp_elf, preprocessed_ld)
+
+# ========== 生成 .bin ==========
+ulp_bin = env.Command(
+    target=os.path.join(BUILD_DIR, f"{ULP_APP_NAME}.bin"),
+    source=ulp_elf,
+    action=Action(f"{env['OBJCOPY']} -O binary $SOURCE $TARGET", "Generating binary $TARGET")
+)
+
+# ========== 符号导出 ==========
+ulp_sym = env.Command(
+    target=os.path.join(BUILD_DIR, f"{ULP_APP_NAME}.sym"),
+    source=ulp_elf,
+    action=f"{env['READELF']} -sW $SOURCE > $TARGET"
+)
+
+base_addr = "0x50000000" if ULP_TYPE == 'lp_core' else "0x0"
+mapgen = os.path.join(IDF_PATH, 'components/ulp/esp32ulp_mapgen.py')
+if not os.path.exists(mapgen):
+    mapgen_local = os.path.join(ULP_BASE, "esp32ulp_mapgen.py")
+    if os.path.exists(mapgen_local):
+        mapgen = mapgen_local
+if not os.path.exists(mapgen):
+    print(f"错误: 找不到 esp32ulp_mapgen.py")
+    sys.exit(1)
+
+ulp_export = env.Command(
+    target=[os.path.join(BUILD_DIR, f"{ULP_APP_NAME}.h"), os.path.join(BUILD_DIR, f"{ULP_APP_NAME}.ld")],
+    source=ulp_sym,
+    action=f"{env['PYTHON']} {mapgen} -s $SOURCE -o {os.path.join(BUILD_DIR, ULP_APP_NAME)} --base {base_addr}"
+)
+
+# ========== 默认目标 ==========
+Default(ulp_bin, ulp_export)
+
+# ========== 清理增强 ==========
+Clean(ulp_bin, BUILD_DIR)
+
+def write_compile_commands():
+    with open(os.path.join(PROJECT_ROOT, "compile_commands.json"), "w") as f:
+        json.dump(compile_entries, f, indent=2)
+import atexit
+atexit.register(write_compile_commands)
+        

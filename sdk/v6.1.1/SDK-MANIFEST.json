@@ -1,0 +1,32 @@
+{
+  "version": "v6.1.1",
+  "source_version": "v6.1.1",
+  "source_path": "C:\\Espressif\\github_code\\esp-idf-v6.1.1",
+  "components": [
+    "esp_adc",
+    "esp_common",
+    "esp_driver_i2s",
+    "esp_driver_uart",
+    "esp_hal_ana_conv",
+    "esp_hal_clock",
+    "esp_hal_gpio",
+    "esp_hal_i2c",
+    "esp_hal_i2s",
+    "esp_hal_pmu",
+    "esp_hal_regi2c",
+    "esp_hal_rtc_timer",
+    "esp_hal_touch_sens",
+    "esp_hal_uart",
+    "esp_hw_support",
+    "esp_rom",
+    "esp_system",
+    "hal",
+    "heap",
+    "log",
+    "riscv",
+    "soc",
+    "ulp"
+  ],
+  "file_count": 4716,
+  "size_bytes": 112915054
+}
